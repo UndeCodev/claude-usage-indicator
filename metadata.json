@@ -1,0 +1,14 @@
+{
+  "uuid": "claude-usage-indicator@undecode.com",
+  "name": "Claude Usage Monitor",
+  "description": "Monitorea en tiempo real el consumo de tokens y costo estimado de Claude (sesión activa, diario y semanal).",
+  "shell-version": [
+    "45",
+    "46",
+    "47",
+    "48",
+    "49",
+    "50"
+  ],
+  "url": "https://github.com/UndeCodev/claude-usage-indicator"
+}

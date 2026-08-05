@@ -1,0 +1,16 @@
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Compiled GSettings schemas
+schemas/gschemas.compiled
+
+# OS / Editor files
+.DS_Store
+*.swp
+.vscode/
+.idea/
+
+# Local data & logs
+usage_summary.json
+*.log

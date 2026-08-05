@@ -1,0 +1,108 @@
+/* Claude Usage Monitor GNOME Extension Styles */
+
+.claude-panel-button {
+    font-weight: bold;
+    padding: 0 8px;
+    spacing: 6px;
+}
+
+.claude-status-ok {
+    color: #43b581;
+}
+
+.claude-status-warning {
+    color: #faa61a;
+}
+
+.claude-status-exceeded {
+    color: #f04747;
+}
+
+.claude-menu-container {
+    padding: 12px;
+    min-width: 340px;
+    spacing: 12px;
+}
+
+.claude-section-title {
+    font-size: 11px;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    color: rgba(255, 255, 255, 0.6);
+    margin-bottom: 6px;
+}
+
+.claude-card {
+    background-color: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 12px;
+    padding: 10px 14px;
+    margin-bottom: 8px;
+}
+
+.claude-card-active {
+    background-color: rgba(120, 80, 240, 0.15);
+    border: 1px solid rgba(140, 100, 255, 0.3);
+}
+
+.claude-row {
+    spacing: 8px;
+}
+
+.claude-label {
+    font-size: 12px;
+    color: rgba(255, 255, 255, 0.8);
+}
+
+.claude-value-bold {
+    font-size: 13px;
+    font-weight: bold;
+    color: #ffffff;
+}
+
+.claude-subtext {
+    font-size: 11px;
+    color: rgba(255, 255, 255, 0.5);
+}
+
+.claude-model-badge {
+    background-color: rgba(217, 119, 6, 0.25);
+    color: #f59e0b;
+    border-radius: 6px;
+    padding: 2px 6px;
+    font-size: 10px;
+    font-weight: bold;
+}
+
+.claude-progress-bg {
+    background-color: rgba(255, 255, 255, 0.1);
+    border-radius: 4px;
+    height: 8px;
+    margin-top: 4px;
+}
+
+.claude-progress-fill-ok {
+    background-color: #34d399;
+    border-radius: 4px;
+    height: 8px;
+}
+
+.claude-progress-fill-warn {
+    background-color: #fbbf24;
+    border-radius: 4px;
+    height: 8px;
+}
+
+.claude-progress-fill-danger {
+    background-color: #f87171;
+    border-radius: 4px;
+    height: 8px;
+}
+
+.claude-action-button {
+    border-radius: 8px;
+    padding: 6px 12px;
+    font-weight: 600;
+    font-size: 12px;
+}
