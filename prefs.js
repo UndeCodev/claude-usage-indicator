@@ -12,32 +12,15 @@ export default class ClaudeUsageIndicatorPreferences extends ExtensionPreference
             icon_name: 'dialog-information-symbolic',
         });
 
-        // 1. Budget Group
+        // 1. Weekly Budget Group
         const budgetGroup = new Adw.PreferencesGroup({
-            title: 'Límites de Presupuesto',
-            description: 'Configura tus umbrales de advertencia para el consumo en USD.',
+            title: 'Presupuesto Semanal',
+            description: 'Define tu límite semanal de costo recomendado.',
         });
-
-        const dailyRow = new Adw.SpinRow({
-            title: 'Presupuesto Diario (USD)',
-            subtitle: 'Límite diario recomendado de gasto',
-            adjustment: new Gtk.Adjustment({
-                lower: 1.0,
-                upper: 5000.0,
-                step_increment: 5.0,
-                page_increment: 25.0,
-                value: settings.get_double('daily-budget') || 50.0,
-            }),
-            digits: 2,
-        });
-        dailyRow.connect('changed', () => {
-            settings.set_double('daily-budget', dailyRow.get_value());
-        });
-        budgetGroup.add(dailyRow);
 
         const weeklyRow = new Adw.SpinRow({
             title: 'Presupuesto Semanal (USD)',
-            subtitle: 'Límite semanal recomendado de gasto',
+            subtitle: 'Límite semanal en dólares',
             adjustment: new Gtk.Adjustment({
                 lower: 5.0,
                 upper: 25000.0,
@@ -56,12 +39,12 @@ export default class ClaudeUsageIndicatorPreferences extends ExtensionPreference
 
         // 2. Display & Interval Group
         const displayGroup = new Adw.PreferencesGroup({
-            title: 'Visualización e Intervalos',
+            title: 'Visualización',
         });
 
         const refreshRow = new Adw.SpinRow({
             title: 'Frecuencia de Refresco (segundos)',
-            subtitle: 'Intervalo de tiempo entre escaneos de consumo',
+            subtitle: 'Tiempo en segundos entre lecturas de consumo',
             adjustment: new Gtk.Adjustment({
                 lower: 5,
                 upper: 300,

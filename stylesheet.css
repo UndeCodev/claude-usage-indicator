@@ -1,4 +1,4 @@
-/* Claude Usage Monitor GNOME Extension Styles */
+/* Claude Usage Monitor GNOME Extension Styles - Minimalist Focus */
 
 .claude-panel-button {
     font-weight: bold;
@@ -20,7 +20,7 @@
 
 .claude-menu-container {
     padding: 12px;
-    min-width: 340px;
+    min-width: 320px;
     spacing: 12px;
 }
 
@@ -31,28 +31,37 @@
     letter-spacing: 1px;
     color: rgba(255, 255, 255, 0.6);
     margin-bottom: 6px;
+    margin-top: 4px;
 }
 
 .claude-card {
     background-color: rgba(255, 255, 255, 0.06);
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 12px;
-    padding: 10px 14px;
+    padding: 12px 16px;
     margin-bottom: 8px;
 }
 
 .claude-card-active {
     background-color: rgba(120, 80, 240, 0.15);
-    border: 1px solid rgba(140, 100, 255, 0.3);
+    border: 1px solid rgba(140, 100, 255, 0.35);
 }
 
 .claude-row {
     spacing: 8px;
 }
 
+.claude-cost-hero {
+    font-size: 22px;
+    font-weight: 900;
+    color: #ffffff;
+    margin-top: 4px;
+    margin-bottom: 2px;
+}
+
 .claude-label {
     font-size: 12px;
-    color: rgba(255, 255, 255, 0.8);
+    color: rgba(255, 255, 255, 0.85);
 }
 
 .claude-value-bold {
@@ -63,14 +72,14 @@
 
 .claude-subtext {
     font-size: 11px;
-    color: rgba(255, 255, 255, 0.5);
+    color: rgba(255, 255, 255, 0.55);
 }
 
 .claude-model-badge {
     background-color: rgba(217, 119, 6, 0.25);
-    color: #f59e0b;
+    color: #fbbf24;
     border-radius: 6px;
-    padding: 2px 6px;
+    padding: 2px 8px;
     font-size: 10px;
     font-weight: bold;
 }
@@ -79,7 +88,8 @@
     background-color: rgba(255, 255, 255, 0.1);
     border-radius: 4px;
     height: 8px;
-    margin-top: 4px;
+    margin-top: 6px;
+    margin-bottom: 4px;
 }
 
 .claude-progress-fill-ok {
@@ -98,11 +108,4 @@
     background-color: #f87171;
     border-radius: 4px;
     height: 8px;
-}
-
-.claude-action-button {
-    border-radius: 8px;
-    padding: 6px 12px;
-    font-weight: 600;
-    font-size: 12px;
 }
