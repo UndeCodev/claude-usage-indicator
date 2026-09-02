@@ -8,16 +8,17 @@ a `custom` module with `"return-type": "json"`.
 This is the Wayland-bar counterpart to the GNOME Shell extension in this
 repo: same data source and thresholds, different presentation surface.
 
-Two things the plain "shell out every tick" version got wrong, fixed here:
+Waybar polls this script every few seconds so the panel mascot can blink,
+but claude_usage_parser.py always hits the Anthropic API — polling that
+fast would hammer it. So real fetches are throttled to REFRESH_SECONDS; in
+between, we just re-read the parser's own cache file (cheap, offline) to
+keep rendering fresh-looking output and animate the mascot.
 
-- Waybar polls this script every few seconds so the panel mascot can blink,
-  but claude_usage_parser.py always hits the Anthropic API — polling that
-  fast would hammer it. So real fetches are throttled to REFRESH_SECONDS;
-  in between, we just re-read the parser's own cache file (cheap, offline)
-  to keep rendering fresh-looking output and animate the mascot.
-- Waybar `custom` modules have no popup menu. Left-click instead forces an
-  immediate refresh and fires a notification with the same detail the old
-  GNOME Shell popup showed (session/weekly breakdown + last update time).
+The actual popup (mascot art, per-window progress bars, refresh button) is
+a separate Quickshell component — see quickshell/ClaudeUsageApp/ in this
+repo — toggled from Waybar's "on-click" via `qs ipc call claude-usage
+toggle`. It reads the same cache file this script throttles against, so
+opening it also freshens what Waybar shows on the next tick.
 """
 
 from __future__ import annotations
@@ -198,29 +199,7 @@ def render() -> int:
     return 0
 
 
-def click() -> int:
-    """Force a fresh check and surface it as a notification (no native
-    popup menu exists for Waybar custom modules)."""
-    try:
-        summary = get_summary(force=True)
-    except Exception as error:
-        subprocess.run(
-            ["notify-send", "-a", "Claude Buddy", "Claude Buddy", f"No se pudo actualizar: {error}"],
-            check=False,
-        )
-        return 0
-
-    body = "\n".join(detail_lines(summary))
-    subprocess.run(
-        ["notify-send", "-a", "Claude Buddy", "Claude Buddy · Uso incluido", body],
-        check=False,
-    )
-    return 0
-
-
 def main() -> int:
-    if "--click" in sys.argv:
-        return click()
     return render()
 
 
