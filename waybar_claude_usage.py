@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-ICON = ""  # Font Awesome "robot" glyph; swap freely, it's cosmetic only.
+ICON = "🤖"  # plain Unicode emoji so it renders regardless of icon-font coverage
 
 STATUS_CLASS = {
     "critical": "red",
