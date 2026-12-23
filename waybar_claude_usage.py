@@ -8,11 +8,10 @@ a `custom` module with `"return-type": "json"`.
 This is the Wayland-bar counterpart to the GNOME Shell extension in this
 repo: same data source and thresholds, different presentation surface.
 
-Waybar polls this script every few seconds so the panel mascot can blink,
-but claude_usage_parser.py always hits the Anthropic API — polling that
-fast would hammer it. So real fetches are throttled to REFRESH_SECONDS; in
-between, we just re-read the parser's own cache file (cheap, offline) to
-keep rendering fresh-looking output and animate the mascot.
+With --watch it keeps running and prints a line whenever something changes,
+which is what lets the pet blink for a fraction of a second. Without it, it
+prints once and exits. Real Anthropic API calls are throttled to
+REFRESH_SECONDS; in between it re-reads the parser's own cache file.
 
 The face is the user's own /buddy pet when the buddy-bridge mod (see
 buddy-bridge/ in this repo) has shared it, else a plain one. Output is Pango
@@ -30,15 +29,20 @@ from __future__ import annotations
 import html
 import json
 import os
+import random
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 REFRESH_SECONDS = 120  # minimum time between real Anthropic API calls
-BLINK_EVERY_N_TICKS = 5  # with interval=3s in modules.json, blinks ~every 15s
+BLINK_SECONDS = 0.14
+BLINK_EVERY_SECONDS = (3, 7)  # random pause between blinks
+BUDDY_LINE_MAX_CHARS = 42
+GAP = "\u2003\u2002"  # em + en space: plain ones are too narrow in the bar's font
 
 BUDDY_IDLE = "(xx)"
 BUDDY_BLINK = "(--)"
@@ -172,22 +176,30 @@ def load_buddy() -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def buddy_frame(buddy: dict[str, Any]) -> str:
+def buddy_frame(buddy: dict[str, Any], blinking: bool = False) -> str:
     face = buddy.get("face")
-    if isinstance(face, str) and face:
-        return f'<span color="{BUDDY_COLOR}">{html.escape(face)}</span>'
-    tick = int(time.time() // 3)  # keep in sync with modules.json "interval"
-    return BUDDY_BLINK if tick % BLINK_EVERY_N_TICKS == 0 else BUDDY_IDLE
+    if not isinstance(face, str) or not face:
+        return BUDDY_BLINK if blinking else BUDDY_IDLE
+    if blinking:
+        face = buddy.get("face_blink") or face
+    # Monospace, so a blink never shifts the rest of the bar.
+    return f'<span font_family="monospace" weight="bold" color="{BUDDY_COLOR}">{html.escape(face)}</span>'
 
 
 def buddy_line(buddy: dict[str, Any]) -> str | None:
     line = buddy.get("line")
     if not isinstance(line, str) or not line or is_older(buddy.get("said_at"), BUDDY_LINE_MAX_AGE_SECONDS):
         return None
-    return f"{buddy.get('name') or 'Buddy'}: {line}"
+    return line
 
 
-def build_output(summary: dict[str, Any]) -> dict[str, Any]:
+def shorten(line: str) -> str:
+    if len(line) <= BUDDY_LINE_MAX_CHARS:
+        return line
+    return line[: BUDDY_LINE_MAX_CHARS - 1].rstrip() + "…"
+
+
+def build_output(summary: dict[str, Any], blinking: bool = False) -> dict[str, Any]:
     session = summary.get("session") or {}
     weekly = summary.get("weekly") or {}
     status = summary.get("status") or "unavailable"
@@ -196,41 +208,83 @@ def build_output(summary: dict[str, Any]) -> dict[str, Any]:
     weekly_pct = weekly.get("percent")
     buddy = load_buddy()
     line = buddy_line(buddy)
-    text = f"{buddy_frame(buddy)} {compact_percent(session_pct)} · {compact_percent(weekly_pct)}"
+    parts = [buddy_frame(buddy, blinking)]
+    if line:
+        parts[0] += f'\u2002<span style="italic" alpha="75%">{html.escape(shorten(line))}</span>'
+    parts.append(f"{compact_percent(session_pct)} · {compact_percent(weekly_pct)}")
+    text = GAP.join(parts)
 
     percentages = [v for v in (session_pct, weekly_pct) if isinstance(v, (int, float))]
 
     return {
         "text": text,
-        "tooltip": html.escape("\n".join(([line, ""] if line else []) + detail_lines(summary))),
+        "tooltip": html.escape("\n".join(([f"{buddy.get('name') or 'Buddy'}: {line}", ""] if line else []) + detail_lines(summary))),
         "class": STATUS_CLASS.get(status, ""),
         "percentage": round(max(percentages)) if percentages else 0,
     }
 
 
-def render() -> int:
-    try:
-        summary = get_summary(force=False)
-    except Exception as error:  # parser crashed, timed out, or gave bad JSON
-        json.dump(
-            {
-                "text": f"{buddy_frame(load_buddy())} —",
-                "tooltip": html.escape(f"No se pudo ejecutar claude_usage_parser.py: {error}"),
-                "class": "grey",
-            },
-            sys.stdout,
-            ensure_ascii=False,
-        )
-        sys.stdout.write("\n")
-        return 0
+def failure_output(error: Exception) -> dict[str, Any]:
+    return {
+        "text": f"{buddy_frame(load_buddy())}{GAP}—",
+        "tooltip": html.escape(f"No se pudo ejecutar claude_usage_parser.py: {error}"),
+        "class": "grey",
+    }
 
-    json.dump(build_output(summary), sys.stdout, ensure_ascii=False)
-    sys.stdout.write("\n")
-    return 0
+
+def emit(output: dict[str, Any]) -> None:
+    print(json.dumps(output, ensure_ascii=False), flush=True)
+
+
+def watch() -> None:
+    latest: dict[str, Any] = {}
+
+    def refresh() -> None:
+        # On its own thread: a slow network must not freeze the pet.
+        while True:
+            try:
+                latest["summary"] = get_summary()
+                latest.pop("error", None)
+            except Exception as error:  # parser crashed, timed out, or gave bad JSON
+                latest["error"] = error
+                time.sleep(REFRESH_SECONDS)
+            time.sleep(1)
+
+    def current(blinking: bool = False) -> dict[str, Any]:
+        if "summary" in latest:
+            return build_output(latest["summary"], blinking)
+        if "error" in latest:
+            return failure_output(latest["error"])
+        return build_output(load_cached_summary() or {}, blinking)
+
+    threading.Thread(target=refresh, daemon=True).start()
+    shown = None
+    next_blink = time.monotonic() + random.uniform(*BLINK_EVERY_SECONDS)
+    while True:
+        if time.monotonic() >= next_blink:
+            emit(current(blinking=True))
+            shown = None
+            time.sleep(BLINK_SECONDS)
+            next_blink = time.monotonic() + random.uniform(*BLINK_EVERY_SECONDS)
+        output = current()
+        if output != shown:
+            emit(output)
+            shown = output
+        time.sleep(0.5)
 
 
 def main() -> int:
-    return render()
+    if "--watch" in sys.argv[1:]:
+        try:
+            watch()
+        except (BrokenPipeError, KeyboardInterrupt):  # Waybar went away
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 0
+    try:
+        emit(build_output(get_summary()))
+    except Exception as error:  # parser crashed, timed out, or gave bad JSON
+        emit(failure_output(error))
+    return 0
 
 
 if __name__ == "__main__":
