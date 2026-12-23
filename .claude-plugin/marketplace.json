@@ -1,0 +1,11 @@
+{
+  "name": "claude-usage-indicator",
+  "owner": { "name": "UndeCodev" },
+  "plugins": [
+    {
+      "name": "buddy-bridge",
+      "source": "./buddy-bridge",
+      "description": "Shares your /buddy pet and its latest line with the desktop widget"
+    }
+  ]
+}

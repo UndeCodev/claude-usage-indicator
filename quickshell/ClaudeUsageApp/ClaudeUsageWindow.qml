@@ -15,8 +15,8 @@ PanelWindow {
     WlrLayershell.layer: WlrLayer.Overlay
     exclusionMode: WlrLayershell.Ignore
 
-    implicitWidth: 360
-    implicitHeight: 300
+    implicitWidth: 400
+    implicitHeight: Math.max(380, content.implicitHeight + 68)
     color: "transparent"
 
     // Anchored top-right, near the Waybar module that opens this.
@@ -52,7 +52,14 @@ PanelWindow {
     onIsOpenChanged: {
         if (isOpen) {
             showWindow = true
+            // Theme is only re-synced to the current wallpaper when something
+            // explicitly asks for it — do that every time we open, so this
+            // popup never lags behind a wallpaper change.
+            Theme.reloadTheme()
+            buddyFile.reload()
+            now = Date.now()
             refresh()
+            refreshActiveRepo()
         }
     }
 
@@ -88,6 +95,92 @@ PanelWindow {
     property var summary: ({})
     property string lastError: ""
 
+    // --- BUDDY ---
+    // The user's own /buddy pet, shared by the buddy-bridge Claude Code mod.
+    // Its drawing comes from that file, never from this repo.
+    property var buddy: ({})
+    property int buddyTick: 0
+    property real now: Date.now()
+    readonly property color buddyColor: "#4eba65"
+    readonly property int buddyLineMaxAge: 30 * 60 * 1000 // keep in sync with waybar_claude_usage.py
+
+    readonly property string buddyArt: {
+        var frames = buddy.frames || []
+        if (frames.length === 0)
+            return ""
+        // Mostly still, with a blink and a small shuffle now and then.
+        var step = buddyTick % 24
+        var rows = frames[0]
+        if (step === 6 || step === 17)
+            rows = buddy.blink || rows
+        else if (step === 11 || step === 12)
+            rows = frames[1] || rows
+        else if (step === 22)
+            rows = frames[2] || rows
+        return rows.join("\n")
+    }
+
+    readonly property string buddyLine: {
+        var said = new Date(buddy.said_at || "").getTime()
+        return (buddy.line && !isNaN(said) && now - said < buddyLineMaxAge) ? buddy.line : ""
+    }
+
+    FileView {
+        id: buddyFile
+        path: (Quickshell.env("XDG_CACHE_HOME") || Quickshell.env("HOME") + "/.cache") + "/claude-usage-indicator/buddy.json"
+        watchChanges: true
+        printErrors: false
+        onFileChanged: reload()
+        onLoaded: {
+            try {
+                root.buddy = JSON.parse(text())
+            } catch (e) {
+                // Half-written: the next change brings the whole file.
+            }
+        }
+    }
+
+    Timer {
+        interval: 250
+        running: root.isOpen
+        repeat: true
+        onTriggered: {
+            root.buddyTick++
+            root.now = Date.now()
+        }
+    }
+
+    // --- ACTIVE REPO (for the subtitle) ---
+    property string activeRepo: ""
+
+    function refreshActiveRepo() {
+        activeRepoProcess.running = false
+        activeRepoProcess.running = true
+    }
+
+    Process {
+        id: activeRepoProcess
+        command: ["python3", Quickshell.env("HOME") + "/.config/quickshell/ClaudeUsageApp/active_repo.py"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    var data = JSON.parse(this.text.trim())
+                    root.activeRepo = data.repo || ""
+                } catch (e) {
+                    root.activeRepo = ""
+                }
+            }
+        }
+    }
+
+    // Repo can change independently of usage data — poll it a bit faster.
+    Timer {
+        interval: 15000
+        running: root.isOpen
+        repeat: true
+        onTriggered: root.refreshActiveRepo()
+    }
+
     function statusColor(percent) {
         if (percent === null || percent === undefined)
             return Theme.outline
@@ -104,26 +197,26 @@ PanelWindow {
 
     function formatReset(isoDate) {
         if (!isoDate)
-            return "reinicio no disponible"
+            return "Reset time unavailable"
         var reset = new Date(isoDate)
         if (isNaN(reset.getTime()))
-            return "reinicio no disponible"
+            return "Reset time unavailable"
         var remaining = Math.max(0, Math.floor((reset.getTime() - Date.now()) / 60000))
         var days = Math.floor(remaining / 1440)
         var hours = Math.floor((remaining % 1440) / 60)
         var minutes = remaining % 60
-        if (days > 0) return "reinicia en " + days + "d " + hours + "h"
-        if (hours > 0) return "reinicia en " + hours + "h " + minutes + "min"
-        if (minutes > 0) return "reinicia en " + minutes + "min"
-        return "reinicia ahora"
+        if (days > 0) return "Resets in " + days + "d " + hours + "h"
+        if (hours > 0) return "Resets in " + hours + "h " + minutes + "min"
+        if (minutes > 0) return "Resets in " + minutes + "min"
+        return "Resets now"
     }
 
     function formatUpdated(isoDate) {
         if (!isoDate)
-            return "sin actualizar"
+            return "not updated yet"
         var updated = new Date(isoDate)
         if (isNaN(updated.getTime()))
-            return "sin actualizar"
+            return "not updated yet"
         return updated.toLocaleTimeString(Qt.locale(), "HH:mm")
     }
 
@@ -144,7 +237,7 @@ PanelWindow {
                     root.summary = JSON.parse(this.text.trim())
                     root.lastError = ""
                 } catch (e) {
-                    root.lastError = "Respuesta inesperada de Claude"
+                    root.lastError = "Unexpected response from Claude"
                 }
                 root.syncing = false
             }
@@ -159,75 +252,50 @@ PanelWindow {
         onTriggered: root.refresh()
     }
 
-    // --- MASCOT ANIMATION ---
-    property var mascotFrames: [
-        "   .----.   \n  ( x  x )  \n  (      )  \n   `----'   ",
-        "  .------.  \n ( x   x  ) \n (        ) \n  `------'  ",
-        "    .--.    \n   (x  x)   \n   (    )   \n    `--'    "
-    ]
-    property int mascotFrame: 0
-
-    Timer {
-        interval: 500
-        running: root.isOpen
-        repeat: true
-        onTriggered: root.mascotFrame = (root.mascotFrame + 1) % root.mascotFrames.length
-    }
-
     component ActionIcon: Button {
         property string iconSrc: ""
-        implicitWidth: 28
-        implicitHeight: 28
+        implicitWidth: 24
+        implicitHeight: 24
         background: Rectangle { color: "transparent" }
         contentItem: Image {
             anchors.centerIn: parent
             source: iconSrc
-            width: 16
-            height: 16
-            sourceSize.width: 16
-            sourceSize.height: 16
+            width: 14
+            height: 14
+            sourceSize.width: 14
+            sourceSize.height: 14
             fillMode: Image.PreserveAspectFit
             layer.enabled: true
             layer.effect: MultiEffect {
                 colorization: 1.0
-                colorizationColor: Theme.primary
+                colorizationColor: Theme.on_background
             }
         }
     }
 
-    component UsageSection: ColumnLayout {
+    // A single usage row: [title + reset] ... [bar] ... [percent used]
+    // matches Claude's own usage panel layout.
+    component UsageRow: RowLayout {
         property string title: ""
-        property string subtitle: ""
         property var window: ({})
-        spacing: 4
         Layout.fillWidth: true
+        spacing: 14
 
-        RowLayout {
-            Layout.fillWidth: true
-            ColumnLayout {
-                spacing: 0
-                Layout.fillWidth: true
-                Text {
-                    text: title
-                    color: Theme.on_background
-                    font.family: Theme.fontFamily
-                    font.pixelSize: 13
-                    font.bold: true
-                }
-                Text {
-                    text: subtitle
-                    color: Theme.on_background
-                    opacity: 0.6
-                    font.family: Theme.fontFamily
-                    font.pixelSize: 11
-                }
+        ColumnLayout {
+            spacing: 2
+            Text {
+                text: title
+                color: Theme.on_background
+                font.family: Theme.fontFamily
+                font.pixelSize: 13
+                font.bold: true
             }
             Text {
-                text: root.formatPercent(window.percent)
-                color: root.statusColor(window.percent)
+                text: root.formatReset(window.resets_at)
+                color: Theme.on_background
+                opacity: 0.6
                 font.family: Theme.fontFamily
-                font.pixelSize: 15
-                font.bold: true
+                font.pixelSize: 11
             }
         }
 
@@ -249,9 +317,9 @@ PanelWindow {
         }
 
         Text {
-            text: root.formatReset(window.resets_at)
+            text: root.formatPercent(window.percent) + " used"
             color: Theme.on_background
-            opacity: 0.6
+            opacity: 0.75
             font.family: Theme.fontFamily
             font.pixelSize: 11
         }
@@ -265,26 +333,14 @@ PanelWindow {
         anchors.margins: 16
 
         Rectangle {
-            id: mainBgRect
             anchors.fill: parent
             radius: 10
             opacity: 0.97
-
-            gradient: Gradient {
-                orientation: Gradient.Vertical
-                GradientStop { position: 0.0; color: Theme.primary }
-                GradientStop { position: 1.0; color: Theme.on_primary }
-            }
-
-            Rectangle {
-                anchors.fill: parent
-                anchors.margins: 2
-                radius: parent.radius - 2
-                color: Theme.background
-            }
+            color: Theme.background
         }
 
         ColumnLayout {
+            id: content
             anchors.fill: parent
             anchors.margins: 18
             spacing: 14
@@ -294,51 +350,90 @@ PanelWindow {
                 Layout.fillWidth: true
                 spacing: 10
 
-                Text {
-                    text: root.mascotFrames[root.mascotFrame]
-                    color: Theme.primary
-                    font.family: "monospace"
-                    font.pixelSize: 11
-                }
-
                 ColumnLayout {
                     Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignTop
                     spacing: 0
                     Text {
-                        text: "Claude Buddy"
+                        text: "Claude Code"
                         color: Theme.on_background
                         font.family: Theme.fontFamily
                         font.pixelSize: 15
                         font.bold: true
                     }
                     Text {
-                        text: root.syncing ? "Actualizando…" : "Uso incluido"
+                        text: root.syncing
+                            ? "Updating…"
+                            : (root.activeRepo ? ("Working in " + root.activeRepo) : "Included usage")
                         color: Theme.on_background
                         opacity: 0.6
                         font.family: Theme.fontFamily
                         font.pixelSize: 11
+                        elide: Text.ElideRight
+                        Layout.fillWidth: true
+                    }
+
+                    SpeechBubble {
+                        text: root.buddyLine
+                        accent: root.buddyColor
+                        Layout.fillWidth: true
+                        Layout.topMargin: 10
                     }
                 }
 
-                ActionIcon {
-                    iconSrc: "../shared/icons/reboot.svg"
-                    onClicked: root.refresh()
+                ColumnLayout {
+                    visible: root.buddyArt !== ""
+                    Layout.alignment: Qt.AlignBottom
+                    spacing: 4
+                    Text {
+                        text: root.buddyArt
+                        textFormat: Text.PlainText
+                        color: root.buddyColor
+                        font.family: "monospace"
+                        font.pixelSize: 13
+                        // Fixed, so a frame of another width never moves the bubble.
+                        Layout.preferredWidth: buddyMetrics.advanceWidth
+                        TextMetrics {
+                            id: buddyMetrics
+                            font.family: "monospace"
+                            font.pixelSize: 13
+                            text: "MMMMMMMMMMMM"
+                        }
+                    }
+                    Text {
+                        text: root.buddy.name || ""
+                        textFormat: Text.PlainText
+                        color: Theme.on_background
+                        opacity: 0.6
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 11
+                        Layout.alignment: Qt.AlignHCenter
+                    }
                 }
             }
 
             Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.primary; opacity: 0.3 }
 
-            UsageSection {
-                title: "Sesión actual"
-                subtitle: "Ventana de 5 horas"
+            UsageRow {
+                title: "Current session"
                 window: root.summary.session || ({})
             }
 
-            UsageSection {
-                title: "Semana"
-                subtitle: "Todos los modelos"
+            Text {
+                text: "Weekly limits"
+                color: Theme.on_background
+                font.family: Theme.fontFamily
+                font.pixelSize: 13
+                font.bold: true
+                Layout.topMargin: 4
+            }
+
+            UsageRow {
+                title: "All models"
                 window: root.summary.weekly || ({})
             }
+
+            Item { Layout.fillHeight: true }
 
             Text {
                 visible: root.lastError !== "" || Boolean(root.summary.error && root.summary.error.message)
@@ -350,16 +445,25 @@ PanelWindow {
                 font.pixelSize: 11
             }
 
-            Item { Layout.fillHeight: true }
-
-            Text {
-                text: root.summary.last_updated ? ("Actualizado " + root.formatUpdated(root.summary.last_updated)) : ""
-                color: Theme.on_background
-                opacity: 0.5
-                font.family: Theme.fontFamily
-                font.pixelSize: 10
-                horizontalAlignment: Text.AlignRight
+            // --- FOOTER: last updated + refresh, like Claude's own panel ---
+            RowLayout {
                 Layout.fillWidth: true
+                spacing: 6
+
+                Item { Layout.fillWidth: true }
+
+                Text {
+                    text: "Last updated: " + root.formatUpdated(root.summary.last_updated)
+                    color: Theme.on_background
+                    opacity: 0.5
+                    font.family: Theme.fontFamily
+                    font.pixelSize: 10
+                }
+
+                ActionIcon {
+                    iconSrc: "../shared/icons/reboot.svg"
+                    onClicked: root.refresh()
+                }
             }
         }
     }

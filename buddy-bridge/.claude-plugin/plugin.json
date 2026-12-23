@@ -1,0 +1,5 @@
+{
+  "name": "buddy-bridge",
+  "version": "0.1.0",
+  "description": "Shares your /buddy pet and its latest line with the claude-usage-indicator desktop widget"
+}
