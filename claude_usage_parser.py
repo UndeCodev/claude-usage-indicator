@@ -1,221 +1,179 @@
 #!/usr/bin/env python3
-"""
-Claude Usage Parser - Minimalist Focus (5h Session & Weekly)
-Parses Claude Code CLI session logs in ~/.claude/projects/*/*.jsonl
-Calculates 5-hour rolling session window and weekly cumulative usage.
+"""Fetch Claude's real session (5h) and weekly (7d) usage limits.
+
+Prints one JSON document (schema_version 2) and caches it for
+waybar_claude_usage.py. Always exits 0: failures are reported in "error",
+keeping the last known percentages with "stale": true.
+
+Uses Claude Code's own OAuth token, read-only, against an undocumented
+Anthropic endpoint. The token is never refreshed here: refreshing rotates it
+and could log out running Claude Code sessions.
 """
 
+from __future__ import annotations
+
+import json
 import os
 import sys
-import json
-import glob
+import tempfile
 import time
-from datetime import datetime, timezone, timedelta
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
 
-PRICING = {
-    "claude-3-5-sonnet": (3.00, 15.00, 3.75, 0.30),
-    "claude-sonnet-5": (3.00, 15.00, 3.75, 0.30),
-    "claude-3-7-sonnet": (3.00, 15.00, 3.75, 0.30),
-    "claude-3-opus": (15.00, 75.00, 18.75, 1.50),
-    "claude-opus-5": (15.00, 75.00, 18.75, 1.50),
-    "claude-opus-4-8": (15.00, 75.00, 18.75, 1.50),
-    "claude-3-haiku": (0.25, 1.25, 0.30, 0.03),
-    "claude-3-5-haiku": (0.80, 4.00, 1.00, 0.08),
-    "claude-haiku-4": (0.80, 4.00, 1.00, 0.08),
-    "claude-fable-5": (3.00, 15.00, 3.75, 0.30),
+USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
+TIMEOUT_SECONDS = 10  # below the Waybar adapter's 20s subprocess timeout
+WARNING_PERCENT = 80
+CRITICAL_PERCENT = 95
+
+ERROR_MESSAGES = {
+    "not_authenticated": "Claude Code is not signed in",
+    "session_expired": "Session expired. Open Claude Code to renew it",
+    "rate_limited": "Claude paused usage updates. Try again later",
+    "service_error": "Claude's usage service is unavailable",
+    "network_error": "Could not connect to Claude",
+    "invalid_response": "Unexpected response from Claude",
 }
 
-DEFAULT_RATES = (3.00, 15.00, 3.75, 0.30)
 
-def get_rates(model_name):
-    if not model_name:
-        return DEFAULT_RATES
-    m_lower = model_name.lower()
-    for key, rates in PRICING.items():
-        if key in m_lower:
-            return rates
-    return DEFAULT_RATES
+class UsageError(Exception):
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
 
-def compute_cost(model_name, in_t, out_t, cw_t, cr_t):
-    r_in, r_out, r_cw, r_cr = get_rates(model_name)
-    return (
-        (in_t / 1_000_000.0) * r_in +
-        (out_t / 1_000_000.0) * r_out +
-        (cw_t / 1_000_000.0) * r_cw +
-        (cr_t / 1_000_000.0) * r_cr
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib would forward the Authorization header to the redirect target."""
+
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+def cache_path() -> Path:
+    root = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+    return root / "claude-usage-indicator" / "usage.json"
+
+
+def load_cache() -> dict[str, Any]:
+    try:
+        data = json.loads(cache_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_cache(summary: dict[str, Any]) -> None:
+    # Atomic: the bar and the popup may read and write this concurrently.
+    path = cache_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".usage-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(summary, f)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+
+
+def read_token() -> str:
+    root = Path(os.environ.get("CLAUDE_CONFIG_DIR", Path.home() / ".claude"))
+    try:
+        oauth = json.loads((root / ".credentials.json").read_text(encoding="utf-8"))["claudeAiOauth"]
+        token = oauth["accessToken"]
+        expires_at = oauth.get("expiresAt")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        raise UsageError("not_authenticated") from None
+    if not isinstance(token, str) or not token:
+        raise UsageError("not_authenticated")
+    if isinstance(expires_at, (int, float)) and expires_at / 1000 <= time.time():
+        raise UsageError("session_expired")
+    return token
+
+
+def fetch_usage(token: str) -> dict[str, Any]:
+    request = urllib.request.Request(
+        USAGE_URL,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "anthropic-beta": "oauth-2025-04-20",
+            "User-Agent": "claude-usage-indicator",
+        },
     )
+    try:
+        with urllib.request.build_opener(NoRedirect).open(request, timeout=TIMEOUT_SECONDS) as response:
+            data = json.load(response)
+    except urllib.error.HTTPError as error:
+        if error.code in (401, 403):
+            raise UsageError("session_expired") from None
+        if error.code == 429:
+            raise UsageError("rate_limited") from None
+        raise UsageError("service_error") from None
+    except ValueError:
+        raise UsageError("invalid_response") from None
+    except OSError:  # includes URLError and timeouts
+        raise UsageError("network_error") from None
+    if not isinstance(data, dict) or not {"five_hour", "seven_day"} <= data.keys():
+        raise UsageError("invalid_response")
+    return data
 
-def clean_project_name(path_str):
-    name = os.path.basename(path_str)
-    prefixes = [
-        "-home-undecode-Documents-R4D-",
-        "-home-undecode-Documents-",
-        "-home-undecode-",
-        "-home-"
-    ]
-    for p in prefixes:
-        if name.startswith(p):
-            name = name[len(p):]
-            break
-    if "--claude-worktrees-" in name:
-        parts = name.split("--claude-worktrees-")
-        name = parts[0]
-    return name or "Global"
 
-def parse_usage(weekly_budget=250.0):
-    projects_dir = os.path.expanduser("~/.claude/projects")
-    now_utc = datetime.now(timezone.utc)
-    
-    # 5-hour rolling session window
-    session_5h_start = now_utc - timedelta(hours=5)
-    
-    # Current calendar week starting Monday local time
-    now_local = datetime.now()
-    today_start_local = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
-    week_start_local = today_start_local - timedelta(days=today_start_local.weekday())
-    week_start_utc = datetime.fromtimestamp(week_start_local.timestamp(), tz=timezone.utc)
-
-    summary = {
-        "session_5h": {
-            "tokens": 0,
-            "cost": 0.0,
-            "messages": 0,
-            "input": 0,
-            "output": 0,
-            "cache_write": 0,
-            "cache_read": 0,
-            "active_model": "unknown",
-            "active_project": "ninguno",
-            "has_activity": False
-        },
-        "weekly": {
-            "tokens": 0,
-            "cost": 0.0,
-            "messages": 0,
-            "input": 0,
-            "output": 0,
-            "cache_write": 0,
-            "cache_read": 0,
-            "budget_limit": weekly_budget,
-            "budget_percent": 0.0
-        },
-        "status": "ok",
-        "last_updated": now_utc.isoformat()
+def usage_window(raw: Any) -> dict[str, Any]:
+    raw = raw if isinstance(raw, dict) else {}
+    percent = raw.get("utilization")
+    return {
+        "percent": percent if isinstance(percent, (int, float)) else None,
+        "resets_at": raw.get("resets_at"),
     }
 
-    if not os.path.exists(projects_dir):
-        return summary
 
-    all_files = glob.glob(os.path.join(projects_dir, "*", "*.jsonl"))
-    if not all_files:
-        return summary
+def status_for(*windows: dict[str, Any]) -> str:
+    percents = [w["percent"] for w in windows if w.get("percent") is not None]
+    if not percents:
+        return "unavailable"
+    if max(percents) >= CRITICAL_PERCENT:
+        return "critical"
+    if max(percents) >= WARNING_PERCENT:
+        return "warning"
+    return "normal"
 
-    latest_mtime = 0
-    latest_session_file = None
-    for fpath in all_files:
-        try:
-            mt = os.path.getmtime(fpath)
-            if mt > latest_mtime:
-                latest_mtime = mt
-                latest_session_file = fpath
-        except OSError:
-            pass
 
-    for fpath in all_files:
-        proj_dir_name = os.path.dirname(fpath)
-        proj_name = clean_project_name(proj_dir_name)
-        is_latest_file = (fpath == latest_session_file)
+def build_summary() -> dict[str, Any]:
+    now = datetime.now(timezone.utc).isoformat()
+    try:
+        data = fetch_usage(read_token())
+        session, weekly = usage_window(data["five_hour"]), usage_window(data["seven_day"])
+        last_updated, error = now, None
+    except UsageError as failure:
+        cached = load_cache()
+        session = cached.get("session") or usage_window(None)
+        weekly = cached.get("weekly") or usage_window(None)
+        last_updated = cached.get("last_updated")
+        error = {"code": failure.code, "message": ERROR_MESSAGES[failure.code]}
+    return {
+        "schema_version": 2,
+        "session": session,
+        "weekly": weekly,
+        "status": status_for(session, weekly),
+        "error": error,
+        "stale": error is not None,
+        "last_updated": last_updated,  # last successful fetch
+        "checked_at": now,  # last attempt, even if failed: throttles retries
+    }
 
-        try:
-            with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
-                for line in f:
-                    if not line.strip():
-                        continue
-                    try:
-                        msg_data = json.loads(line)
-                    except Exception:
-                        continue
 
-                    ts_str = msg_data.get("timestamp")
-                    if not ts_str:
-                        continue
-                    try:
-                        ts_dt = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
-                    except Exception:
-                        continue
+def main() -> int:
+    summary = build_summary()
+    try:
+        save_cache(summary)
+    except OSError as error:
+        print(f"Could not write usage cache: {error}", file=sys.stderr)
+    json.dump(summary, sys.stdout)
+    sys.stdout.write("\n")
+    return 0
 
-                    msg = msg_data.get("message", {})
-                    usage = msg.get("usage")
-                    model = msg.get("model", "unknown")
-
-                    if usage:
-                        in_t = usage.get("input_tokens", 0)
-                        out_t = usage.get("output_tokens", 0)
-                        cw_t = usage.get("cache_creation_input_tokens", 0)
-                        cr_t = usage.get("cache_read_input_tokens", 0)
-                        tot_t = in_t + out_t + cw_t + cr_t
-                        cost = compute_cost(model, in_t, out_t, cw_t, cr_t)
-
-                        # 5-hour rolling session accumulation
-                        if ts_dt >= session_5h_start:
-                            s5 = summary["session_5h"]
-                            s5["tokens"] += tot_t
-                            s5["cost"] += cost
-                            s5["messages"] += 1
-                            s5["input"] += in_t
-                            s5["output"] += out_t
-                            s5["cache_write"] += cw_t
-                            s5["cache_read"] += cr_t
-                            s5["has_activity"] = True
-                            if is_latest_file:
-                                s5["active_model"] = model
-                                s5["active_project"] = proj_name
-
-                        # Weekly accumulation
-                        if ts_dt >= week_start_utc:
-                            w = summary["weekly"]
-                            w["tokens"] += tot_t
-                            w["cost"] += cost
-                            w["messages"] += 1
-                            w["input"] += in_t
-                            w["output"] += out_t
-                            w["cache_write"] += cw_t
-                            w["cache_read"] += cr_t
-
-        except OSError:
-            pass
-
-    # Round costs & budget percent
-    summary["session_5h"]["cost"] = round(summary["session_5h"]["cost"], 2)
-    w_cost = round(summary["weekly"]["cost"], 2)
-    summary["weekly"]["cost"] = w_cost
-
-    w_pct = round((w_cost / weekly_budget) * 100.0, 1) if weekly_budget > 0 else 0.0
-    summary["weekly"]["budget_percent"] = w_pct
-
-    if w_pct >= 100.0:
-        summary["status"] = "exceeded"
-    elif w_pct >= 80.0:
-        summary["status"] = "warning"
-    else:
-        summary["status"] = "ok"
-
-    return summary
 
 if __name__ == "__main__":
-    w_bud = 250.0
-    if len(sys.argv) > 1:
-        try:
-            w_bud = float(sys.argv[1])
-        except ValueError:
-            pass
-
-    data = parse_usage(w_bud)
-    output_path = os.path.expanduser("~/.claude/usage_summary.json")
-    try:
-        with open(output_path, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-    except Exception as e:
-        sys.stderr.write(f"Error writing usage_summary.json: {e}\n")
-
-    print(json.dumps(data, indent=2))
+    raise SystemExit(main())
