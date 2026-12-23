@@ -14,7 +14,11 @@ fast would hammer it. So real fetches are throttled to REFRESH_SECONDS; in
 between, we just re-read the parser's own cache file (cheap, offline) to
 keep rendering fresh-looking output and animate the mascot.
 
-The actual popup (mascot art, per-window progress bars, refresh button) is
+The face is the user's own /buddy pet when the buddy-bridge mod (see
+buddy-bridge/ in this repo) has shared it, else a plain one. Output is Pango
+markup escaped here, so the Waybar module must not set `"escape": true`.
+
+The actual popup (pet, speech bubble, per-window progress bars, refresh button) is
 a separate Quickshell component — see quickshell/ClaudeUsageApp/ in this
 repo — toggled from Waybar's "on-click" via `qs ipc call claude-usage
 toggle`. It reads the same cache file this script throttles against, so
@@ -23,6 +27,7 @@ opening it also freshens what Waybar shows on the next tick.
 
 from __future__ import annotations
 
+import html
 import json
 import os
 import subprocess
@@ -37,6 +42,8 @@ BLINK_EVERY_N_TICKS = 5  # with interval=3s in modules.json, blinks ~every 15s
 
 BUDDY_IDLE = "(xx)"
 BUDDY_BLINK = "(--)"
+BUDDY_COLOR = "#4eba65"
+BUDDY_LINE_MAX_AGE_SECONDS = 30 * 60  # keep in sync with ClaudeUsageWindow.qml
 
 STATUS_CLASS = {
     "critical": "red",
@@ -70,14 +77,17 @@ def load_cached_summary() -> dict[str, Any] | None:
 
 
 def is_stale(summary: dict[str, Any] | None, max_age_seconds: int) -> bool:
-    checked_at = summary.get("checked_at") if summary else None
-    if not isinstance(checked_at, str) or not checked_at:
+    return is_older(summary.get("checked_at") if summary else None, max_age_seconds)
+
+
+def is_older(iso_date: Any, max_age_seconds: int) -> bool:
+    if not isinstance(iso_date, str) or not iso_date:
         return True
     try:
-        checked = datetime.fromisoformat(checked_at.replace("Z", "+00:00"))
+        date = datetime.fromisoformat(iso_date.replace("Z", "+00:00"))
     except ValueError:
         return True
-    return (datetime.now(timezone.utc) - checked).total_seconds() > max_age_seconds
+    return (datetime.now(timezone.utc) - date).total_seconds() > max_age_seconds
 
 
 def run_parser() -> dict[str, Any]:
@@ -154,9 +164,27 @@ def detail_lines(summary: dict[str, Any]) -> list[str]:
     return lines
 
 
-def buddy_frame() -> str:
+def load_buddy() -> dict[str, Any]:
+    try:
+        data = json.loads(cache_path().with_name("buddy.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def buddy_frame(buddy: dict[str, Any]) -> str:
+    face = buddy.get("face")
+    if isinstance(face, str) and face:
+        return f'<span color="{BUDDY_COLOR}">{html.escape(face)}</span>'
     tick = int(time.time() // 3)  # keep in sync with modules.json "interval"
     return BUDDY_BLINK if tick % BLINK_EVERY_N_TICKS == 0 else BUDDY_IDLE
+
+
+def buddy_line(buddy: dict[str, Any]) -> str | None:
+    line = buddy.get("line")
+    if not isinstance(line, str) or not line or is_older(buddy.get("said_at"), BUDDY_LINE_MAX_AGE_SECONDS):
+        return None
+    return f"{buddy.get('name') or 'Buddy'}: {line}"
 
 
 def build_output(summary: dict[str, Any]) -> dict[str, Any]:
@@ -166,13 +194,15 @@ def build_output(summary: dict[str, Any]) -> dict[str, Any]:
 
     session_pct = session.get("percent")
     weekly_pct = weekly.get("percent")
-    text = f"{buddy_frame()} {compact_percent(session_pct)} · {compact_percent(weekly_pct)}"
+    buddy = load_buddy()
+    line = buddy_line(buddy)
+    text = f"{buddy_frame(buddy)} {compact_percent(session_pct)} · {compact_percent(weekly_pct)}"
 
     percentages = [v for v in (session_pct, weekly_pct) if isinstance(v, (int, float))]
 
     return {
         "text": text,
-        "tooltip": "\n".join(detail_lines(summary)),
+        "tooltip": html.escape("\n".join(([line, ""] if line else []) + detail_lines(summary))),
         "class": STATUS_CLASS.get(status, ""),
         "percentage": round(max(percentages)) if percentages else 0,
     }
@@ -184,8 +214,8 @@ def render() -> int:
     except Exception as error:  # parser crashed, timed out, or gave bad JSON
         json.dump(
             {
-                "text": f"{BUDDY_IDLE} —",
-                "tooltip": f"No se pudo ejecutar claude_usage_parser.py: {error}",
+                "text": f"{buddy_frame(load_buddy())} —",
+                "tooltip": html.escape(f"No se pudo ejecutar claude_usage_parser.py: {error}"),
                 "class": "grey",
             },
             sys.stdout,
