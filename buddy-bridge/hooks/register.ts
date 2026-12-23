@@ -7,7 +7,7 @@ import type { Register } from 'claude-code'
 // The drawing is not a public contract: when its shape is not the expected
 // one, nothing is written and the widget falls back to its plain face.
 
-type Pet = { name: string; face: string; frames: string[][]; blink: string[] }
+type Pet = { name: string; face: string; face_blink: string; frames: string[][]; blink: string[] }
 type Shared = Pet & { line: string | null; said_at: string | null }
 
 let seenPet = ''
@@ -38,6 +38,7 @@ function petOf(buddy: any): Pet | null {
   return {
     name: String(name ?? species.name),
     face: withEye(species.face, eye),
+    face_blink: withEye(species.face, '-'),
     frames: species.frames.map((frame: string[]) => draw(frame, eye)),
     blink: draw(species.frames[0], '-'),
   }
